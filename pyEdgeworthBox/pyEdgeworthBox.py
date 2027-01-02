@@ -125,7 +125,11 @@ def root3(f,a,b):
 2-point numerical derivative
 """
 def prime(f,dt=10e-3):
-    return lambda x: (f(x+dt)-f(x-dt))/(2*dt)
+    def derivative(x):
+        # only near zero: halve x, so that x-h never leaves the domain of f
+        h = dt if x == 0 or abs(x) > 2*dt else abs(x)*1e-3
+        return (f(x+h)-f(x-h))/(2*h)
+    return derivative
 
 """
 Marginal rate of substitution of a utility function u(.)
@@ -235,7 +239,7 @@ class EdgeBox():
         self.pMRS2y = lambda x,p: root(lambda y: self.MRS2(x, y) - p, self.Y[0], self.Y[-1])
         # complementary demand functions for the 2nd participant (to be represented in terms of the 1st participant's goods)
         self.pMRS2x_compl = lambda y,p: root(lambda x: self.MRS2(self.IE[0] - x,  self.IE[1] - y) - p, self.X[0], self.X[-1]) #lambda y,p: self.IE[0] - self.pMRS2x(y,p)
-        self.pMRS2y_compl = lambda x,p: root(lambda y: self.MRS2(self.IE[0] - x, self.IE[0] - y) - p, self.Y[0], self.Y[-1]) #lambda x,p: self.IE[1] - self.pMRS2y(x,p)
+        self.pMRS2y_compl = lambda x,p: root(lambda y: self.MRS2(self.IE[0] - x, self.IE[1] - y) - p, self.Y[0], self.Y[-1]) #lambda x,p: self.IE[1] - self.pMRS2y(x,p)
         #self.pMRS1 = lambda y,p: root(lambda x: self.MRS1(x, y) - p, self.X[0], self.X[-1]) # marginal rate of substitution of the 1st participant in terms of the price
         # ratio of marginal rates of substitution:
         self.mrs_ratio = lambda x,y: self.MRS1(x,y)/self.MRS2(self.IE[0]-x,self.IE[1]-y)
@@ -244,9 +248,10 @@ class EdgeBox():
         self.set_points_for_plot('PARETO', lambda x: f_None(self._pareto,x))
         # ---
         # Point where Pareto efficient allocation is equivalent to the initial endowment (their utilities are equal) for the 1st participant
-        PU1_X = root(lambda x: _(self._pareto,x) - _(self.u_ie_1,x), self.U1_min[0], self.U1_max[0])
+        # an empty indifference curve (e.g. zero utility at a corner endowment) does not bound the core
+        PU1_X = self.X[0] if self.U1_min is None else root(lambda x: _(self._pareto,x) - _(self.u_ie_1,x), self.U1_min[0], self.U1_max[0])
         # Point where Pareto efficient allocation is equivalent to the initial endowment (their utilities are equal) for the 2ns participant
-        PU2_X = root(lambda x: _(self._pareto,x) - _(self.u_ie_2_compl,x), self.U2_min[0], self.U2_max[0])
+        PU2_X = self.X[-1] if self.U2_min is None else root(lambda x: _(self._pareto,x) - _(self.u_ie_2_compl,x), self.U2_min[0], self.U2_max[0])
         PU1_Y = self.u_ie_1(PU1_X)
         PU2_Y = self.u_ie_2_compl(PU2_X)
         self.PU1 = [PU1_X,PU1_Y]

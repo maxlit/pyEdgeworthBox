@@ -90,6 +90,24 @@ class TestCF(unittest.TestCase):
         
         
 
+class TestRegressions(unittest.TestCase):
+    def setUp(self):
+        self.u = lambda x, y: x**0.5 * y**0.5
+
+    def testCornerEndowment(self):
+        EB = eb.EdgeBox(self.u, self.u, [10, 0], [0, 10])
+        self.assertAlmostEqual(EB.EQ1[0], 5, 2)
+        self.assertAlmostEqual(EB.EQ1[1], 5, 2)
+
+    def testSmallEndowment(self):
+        EB = eb.EdgeBox(self.u, self.u, [.01, .02], [.02, .01])
+        self.assertAlmostEqual(EB.EQ1[0], .015, 4)
+        self.assertAlmostEqual(EB.EQ1[1], .015, 4)
+
+    def testComplementNonSquareBox(self):
+        EB = eb.EdgeBox(self.u, self.u, [5, 10], [15, 30])
+        self.assertAlmostEqual(EB.pMRS2y_compl(10, 2), 20, 3)
+
 def main():
     unittest.main()
 
