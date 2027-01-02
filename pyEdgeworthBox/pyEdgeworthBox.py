@@ -1,7 +1,7 @@
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
-from math import copysign
+from math import copysign, atan, atan2, tan, pi, log, exp
 from scipy.optimize import brenth
 from scipy.optimize import fmin_l_bfgs_b,fmin_cg,fminbound
 
@@ -73,6 +73,17 @@ def unpack(X):
     return [fst(X),snd(X)]
 
 """
+inserts (nan, nan) between consecutive points that are farther apart than max_step, so that a plot doesn't connect them
+"""
+def break_gaps(points, max_step):
+    out = []
+    for i, point in enumerate(points):
+        if i > 0 and np.hypot(point[0] - points[i-1][0], point[1] - points[i-1][1]) > max_step:
+            out.append((np.nan, np.nan))
+        out.append(point)
+    return out
+
+"""
 find the root of the function. If the ends of the interval have the same signs, try to make it smaller
 """
 def rootalt(f,a,b):
@@ -139,6 +150,67 @@ def MRS(u):
     u_x=lambda x,y: prime(lambda z: u(z,y))(x)
     u_y=lambda x,y: prime(lambda z: u(x,z))(y)
     return lambda x,y: u_x(x,y)/u_y(x,y)
+
+"""
+If the MRS of u is the same at a few points spread over the box W (the total endowment), return it (0 if only y matters,
+inf if only x matters), otherwise None. A constant MRS means straight parallel indifference curves, i.e. u is a monotone
+transformation of a linear function (perfect substitutes). A few points can't prove that (e.g. a kink between them),
+but they make a wrong guess unlikely. The MRS is compared as the direction of the gradient, so 0 and inf need no special care.
+"""
+def constant_MRS(u, W, tol=1e-5):
+    dt = 1e-4*min(W) # derivative step relative to the box, so that small boxes work too
+    gradients = []
+    try:
+        for fx in (0.03, 0.26, 0.52, 0.77, 0.97):
+            for fy in (0.04, 0.29, 0.48, 0.71, 0.96):
+                x, y = fx*W[0], fy*W[1]
+                gradients.append((prime(lambda z: u(z,y), dt)(x), prime(lambda z: u(x,z), dt)(y)))
+        angles = [atan2(u_x, u_y) for u_x, u_y in gradients]
+    except (ArithmeticError, ValueError, TypeError): # e.g. log(0), or a complex result
+        return None
+    if all(u_x == 0 and u_y == 0 for u_x, u_y in gradients) or max(angles) - min(angles) > tol:
+        return None
+    angle = float(np.mean(angles))
+    if angle > pi/2 - tol:
+        return float('inf')
+    return 0.0 if angle < tol else tan(angle)
+
+"""
+a/b and a*b, where 0/0 = 0, a/0 = inf and 0*inf = 0 (for prices and endowments that can be 0 or inf)
+"""
+def _div(a, b):
+    return 0.0 if a == 0 else (float('inf') if b == 0 else a/b)
+
+def _mul(a, b):
+    return 0.0 if a == 0 or b == 0 else a*b
+
+"""
+bundle (x, y) that maximizes u on the budget line p*x + y = p*w[0] + w[1] (the price of y is 1), for 0 < p < inf
+"""
+def demand(u, w, p):
+    wealth = p*w[0] + w[1]
+    def minus_u(x):
+        try:
+            return -float(u(x, wealth - p*x))
+        except (ArithmeticError, ValueError, TypeError):
+            return float('inf')
+    x = fminbound(minus_u, 0, wealth/p, xtol=1e-10*wealth/p)
+    return x, wealth - p*x
+
+"""
+root of a decreasing function f(p) for p in (p_min, p_max): start at p_start and double/halve p until f changes sign
+"""
+def _find_price(f, p_start, p_min=0.0, p_max=float('inf')):
+    q = log(p_start)
+    direction = 1 if f(p_start) > 0 else -1
+    for _ in range(200):
+        q_next = q + direction*log(2)
+        if not p_min < exp(q_next) < p_max:
+            break
+        if (f(exp(q_next)) > 0) != (direction > 0):
+            return exp(brenth(lambda q: f(exp(q)), *sorted([q, q_next])))
+        q = q_next
+    return exp(q)
 
 """
 Edgeworth Box parameter determine that to show on the plot
@@ -245,6 +317,12 @@ class EdgeBox():
         # ratio of marginal rates of substitution:
         self.mrs_ratio = lambda x,y: self.MRS1(x,y)/self.MRS2(self.IE[0]-x,self.IE[1]-y)
         self._pareto = lambda x: root(lambda y: self.mrs_ratio(x,y) - 1, self.Y[0], self.Y[-1]) # Pareto solutions in functional form
+        # perfect substitutes: the solutions are (partly) on the edges of the box, where MRS1 = MRS2 doesn't hold
+        self.M = [constant_MRS(self.u1, self.IE), constant_MRS(self.u2, self.IE)] # constant MRS of each participant, or None
+        self.linear = self.M != [None, None]
+        if self.linear:
+            self._calc_linear()
+            return
         #self._pareto=lambda x: root(lambda y: _(self.MRS1, x, y)/_(self.MRS2, self.IE[0] - x, self.IE[1] - y) - 1, self.Y[0], self.Y[-1]) # Pareto solutions in functional form
         self.set_points_for_plot('PARETO', lambda x: f_None(self._pareto,x))
         # ---
@@ -260,21 +338,137 @@ class EdgeBox():
         # in the budget constraint, replace the price parameter with MRS, thus the price parameter is gone:
         self._Bx = lambda x: root(lambda y: _(self._B,x,y,_(self.MRS1,x,y)),self.Y[0],self.Y[-1])
         
+    def _gradient(self, i, x, y):
+        """unit gradient of the i-th participant's (0 or 1) utility at her own bundle (x, y), i.e. the direction of her MRS"""
+        if self.M[i] is not None:
+            angle = pi/2 if self.M[i] == float('inf') else atan2(self.M[i], 1)
+        else:
+            u = (self.u1, self.u2)[i]
+            angle = atan2(prime(lambda z: u(z, y))(x), prime(lambda z: u(x, z))(y))
+        return np.array([np.sin(angle), np.cos(angle)])
+
+    def _improvable(self, g1, g2, feasible, eps=1e-9):
+        """
+        whether moving the 1st participant's bundle in some feasible direction d makes one participant better off and
+        none worse off: g1.d >= 0 and g2.d >= 0, one of them strictly (g1, g2 are the directions in which each one
+        gains, in the 1st participant's coordinates; feasible(d) tells whether d stays in the box). In 2D it is enough
+        to check the borders of these half-planes and of the box as candidate directions
+        """
+        perpendicular = lambda g: np.array([g[1], -g[0]])
+        candidates = [np.array(d, dtype=float) for d in [(1, 0), (-1, 0), (0, 1), (0, -1)]]
+        candidates += [s*perpendicular(g) for g in (g1, g2) for s in (1, -1)]
+        return any(feasible(d) and g1 @ d >= -eps and g2 @ d >= -eps and (g1 @ d > eps or g2 @ d > eps) for d in candidates)
+
+    def _calc_linear(self):
+        """
+        Pareto set, core and equilibrium when at least one participant has perfect substitutes (constant MRS)
+        """
+        (Wx, Wy), (w1x, w1y), (w2x, w2y) = self.IE, self.IE1, self.IE2
+        g1 = lambda x, y: self._gradient(0, x, y)
+        g2 = lambda x, y: -self._gradient(1, Wx - x, Wy - y) # in the 1st participant's coordinates
+        # same MRS, with the tolerance of constant_MRS (transformations like log(x+y) are detected less precisely)
+        if self.M[0] is not None and self.M[1] is not None and abs(atan(self.M[0]) - atan(self.M[1])) < 1e-5:
+            # same constant MRS: no trade is profitable, every allocation is Pareto efficient (PARETO is the whole box,
+            # left empty here), the core is the common indifference line through the endowment
+            p = self.M[0]
+            self.PARETO = []
+            if p == float('inf'):
+                self.CORE = [(w1x, y) for y in self.Y]
+            else:
+                self.CORE = [(x, w1y - p*(x - w1x)) for x in self.X if 0 <= w1y - p*(x - w1x) <= Wy]
+            EQ1 = [w1x, w1y]
+        else:
+            # Pareto set: interior points with MRS1 = MRS2 (same gradient direction), and edge points where no feasible
+            # move improves on them (e.g. at y1 = 0 the 1st participant has no y to pay for more x).
+            # Gradients on the edges are taken at the nearest grid point inside the box, to stay in the utilities' domain
+            X0, X1, Y0, Y1 = self.X[0], self.X[-1], self.Y[0], self.Y[-1]
+            def angle_gap(x, y): # sine of the angle between the two gradients: 0 where MRS1 = MRS2, < 0 where MRS1 < MRS2
+                a, b = g1(x, y), -g2(x, y)
+                return float(a[0]*b[1] - a[1]*b[0])
+            efficient = []
+            for x in self.X:
+                a0, a1 = f_None(lambda y: angle_gap(x, y), Y0), f_None(lambda y: angle_gap(x, y), Y1)
+                # with convex preferences MRS1 - MRS2 grows with y, so its root (smooth, or a jump at a kink as with
+                # min(x,y), where MRS2 lies between the MRS1 on both sides) is efficient; a root the other way round
+                # (e.g. at the kink of max(x,y), which isn't convex) is where both would gain from moving away
+                if a0 is not None and a1 is not None and a0 < 0 < a1:
+                    efficient.append((x, brenth(lambda y: angle_gap(x, y), Y0, Y1)))
+            edges = [(x, 0.0, x, Y0) for x in self.X] + [(x, Wy, x, Y1) for x in self.X] \
+                  + [(0.0, y, X0, y) for y in self.Y] + [(Wx, y, X1, y) for y in self.Y] \
+                  + [(0.0, 0.0, X0, Y0), (0.0, Wy, X0, Y1), (Wx, 0.0, X1, Y0), (Wx, Wy, X1, Y1)] # corners
+            for x, y, x_in, y_in in edges: # point on the edge, and the point inside where the gradients are taken
+                feasible = lambda d: (x > 0 or d[0] >= 0) and (x < Wx or d[0] <= 0) and (y > 0 or d[1] >= 0) and (y < Wy or d[1] <= 0)
+                if f_None(lambda _: not self._improvable(g1(x_in, y_in), g2(x_in, y_in), feasible), None):
+                    efficient.append((x, y))
+            self.PARETO = sorted(set(efficient)) # a path through the box, ordered by x, then y
+            at_least = lambda u, x, y, level: f_None(lambda _: u(x, y) >= level - 1e-9*abs(level), None)
+            self.CORE = [(x, y) for x, y in self.PARETO if at_least(self.u1, x, y, self.UIE1) and at_least(self.u2_compl, x, y, self.UIE2)]
+            if self.M[0] is not None and self.M[1] is not None:
+                EQ1, p = self._eq_both_linear()
+            elif self.M[0] is not None:
+                EQ1, p = self._eq_one_linear(self.M[0], self.IE1, self.u2, self.IE2)
+            else:
+                EQ2, p = self._eq_one_linear(self.M[1], self.IE2, self.u1, self.IE1)
+                EQ1 = [Wx - EQ2[0], Wy - EQ2[1]]
+        self.PU1, self.PU2 = (list(self.CORE[0]), list(self.CORE[-1])) if self.CORE else (list(EQ1), list(EQ1))
+        self.EQ1, self.EQ2, self.p = list(EQ1), [Wx - EQ1[0], Wy - EQ1[1]], p
+
+    def _eq_both_linear(self):
+        """
+        closed-form equilibrium for two different constant MRS: the price is between them, and it is the ratio of what
+        the buyer of x can pay (her y) to what the seller has (her x), unless that's outside, then one of them is indifferent
+        """
+        (Wx, Wy), (w1x, w1y), (w2x, w2y) = self.IE, self.IE1, self.IE2
+        m1, m2 = self.M
+        if m1 > m2: # the 1st participant buys x
+            p = min(max(_div(w1y, w2x), m2), m1)
+            return [min(Wx, w1x + _div(w1y, p)), max(0.0, w1y - _mul(p, w2x))], p
+        # the 1st participant sells x
+        p = min(max(_div(w2y, w1x), m1), m2)
+        return [max(0.0, w1x - _div(w2y, p)), min(Wy, w1y + _mul(p, w1x))], p
+
+    def _eq_one_linear(self, m, w, u_other, w_other):
+        """
+        equilibrium when one participant has a constant MRS m (and endowment w), the other has utility u_other:
+        at p = m the linear one takes whatever the other one doesn't demand, if that fits into the box,
+        otherwise she spends everything on one good and p solves the market for x.
+        Returns the linear participant's bundle and the price
+        """
+        Wx, Wy = self.IE
+        wealth = lambda p: p*w[0] + w[1]
+        if 0 < m < float('inf'):
+            x_other, y_other = demand(u_other, w_other, m)
+            x, y = Wx - x_other, Wy - y_other
+            if x >= -1e-9*Wx and y >= -1e-9*Wy:
+                return [max(x, 0.0), max(y, 0.0)], m
+            buys_x = y < 0 # the other one wants too much y, so x has to be cheaper than m for the linear one
+        else:
+            buys_x = m == float('inf')
+        if buys_x: # p < m: the linear participant spends everything on x
+            p = _find_price(lambda p: wealth(p)/p + demand(u_other, w_other, p)[0] - Wx, min(m, 1.0), p_max=m)
+            return [wealth(p)/p, 0.0], p
+        # p > m: the linear participant spends everything on y
+        p = _find_price(lambda p: demand(u_other, w_other, p)[0] - Wx, max(m, 1.0), p_min=m)
+        return [0.0, wealth(p)], p
+
     def calc_core(self):
+        if self.linear: # already done in _calc_linear
+            return
         # materialize CORE_X: it's consumed twice below (as a lazy filter, map and zip would share it)
         CORE_X = [x for x in self.X if self.PU1[0] <= x <= self.PU2[0]]
         CORE_Y = [self._pareto(x) for x in CORE_X]
         self.CORE = list(zip(CORE_X,CORE_Y)) # set of some solutions in the core (could be one, could be many or none)
 
     def calc_eq(self):
-        EQ_X1=root(lambda x: _(self._pareto, x) - _(self._Bx, x), self.PU1[0], self.PU2[0])
-        EQ_Y1=self._pareto(EQ_X1)
-        EQ_X2=self.IE[0]-EQ_X1
-        EQ_Y2=self.IE[1]-EQ_Y1
-        self.EQ1=[EQ_X1,EQ_Y1] # equilibrium solution for the 1st participant
-        self.EQ2=[EQ_X2,EQ_Y2] # equilibrium solution for the 2nd participant
-        self.p=self.MRS1(*self.EQ1) # price vector
-        self.p_weighted=[self.p/(self.p+1),1/(self.p+1)]
+        if not self.linear: # otherwise EQ1, EQ2 and p are already set by _calc_linear
+            EQ_X1=root(lambda x: _(self._pareto, x) - _(self._Bx, x), self.PU1[0], self.PU2[0])
+            EQ_Y1=self._pareto(EQ_X1)
+            EQ_X2=self.IE[0]-EQ_X1
+            EQ_Y2=self.IE[1]-EQ_Y1
+            self.EQ1=[EQ_X1,EQ_Y1] # equilibrium solution for the 1st participant
+            self.EQ2=[EQ_X2,EQ_Y2] # equilibrium solution for the 2nd participant
+            self.p=self.MRS1(*self.EQ1) # price vector
+        self.p_weighted=[1.0, 0.0] if self.p == float('inf') else [self.p/(self.p+1),1/(self.p+1)]
         self.UEQ1=self.u1(*self.EQ1) # value of utility function of the 1st participant at her equilibrium point (functional form)
         self.UEQ2=self.u2(*self.EQ2) # value of utility function of the 2nd participant at her equilibrium point (functional form)
 
@@ -288,7 +482,10 @@ class EdgeBox():
     def calc_budget(self,price=None):
         if price is None:
             price=self.p
-            
+        if price == float('inf'): # only x has value: the budget line is vertical
+            self.Bp=lambda x: float('nan')
+            self.BUDGET=[(self.IE1[0], y) for y in self.Y]
+            return
         self.Bp=lambda x: price*self.IE1[0]+self.IE1[1]-price*x # budget line (functional form)
         self.set_points_for_plot('BUDGET', self.Bp)
 
@@ -341,11 +538,13 @@ class EdgeBox():
             _, plot_U1 = self._plot_indifference_curve(grid_u1, self.UIE1, color="blue")
             _, plot_U2 = self._plot_indifference_curve(grid_u2, self.UIE2, color="brown")
             _plots['utility'] = [plot_U1, plot_U2]
+        # with perfect substitutes the Pareto set and the core can fall apart into pieces (on the edges and inside)
+        pieces = (lambda points: break_gaps(points, 0.1*max(self.IE))) if self.linear else (lambda points: points)
         if 'pareto' in graphs:
-            plot_pareto,=plt.plot(*unpack(self.PARETO),linewidth=2,color="red")
+            plot_pareto,=plt.plot(*unpack(pieces(self.PARETO)),linewidth=2,color="red")
             _plots['pareto'] = [plot_pareto]
         if 'core' in graphs:
-            plot_core,=plt.plot(*unpack(self.CORE),color="orange",linewidth=5)
+            plot_core,=plt.plot(*unpack(pieces(self.CORE)),color="orange",linewidth=5)
             _plots['core'] = [plot_core]
         if 'eq' in graphs:
             _, plot_U1_EQ = self._plot_indifference_curve(grid_u1, self.UEQ1, ls='--', color="blue")
@@ -353,9 +552,10 @@ class EdgeBox():
             plot_walras,=plt.plot(self.EQ1[0],self.EQ1[1],color="black",marker="o")
             # [p=(%s;1)] % ,self.p
             # Adding the price vector
-            plt.quiver(self.EQ1[0], self.EQ1[1], self.p, 1, angles='xy', scale_units='xy', scale=1, color='green')
+            p_x, p_y = (1, 0) if self.p == float('inf') else (self.p, 1) # direction of the price vector
+            plt.quiver(self.EQ1[0], self.EQ1[1], p_x, p_y, angles='xy', scale_units='xy', scale=1, color='green')
             # annotation for the vector
-            plt.text(self.EQ1[0] + self.p * 1.15, self.EQ1[1] + 1.15, 'p', horizontalalignment='right', verticalalignment='top', fontweight='bold')
+            plt.text(self.EQ1[0] + p_x * 1.15, self.EQ1[1] + p_y * 1.15, 'p', horizontalalignment='right', verticalalignment='top', fontweight='bold')
             _plots['eq'] = [plot_U1_EQ, plot_U2_EQ, plot_walras]
         if 'budget' in graphs:
             plot_budget,=plt.plot(*unpack(self.BUDGET),color="green")

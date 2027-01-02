@@ -16,8 +16,12 @@ dev = [
     "wheel>=0.42.0",
     "build>=1.0.0",
     "twine>=5.0.0",
+    "pytest>=9.2.0",
 ]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+python_files = ["test*.py"]

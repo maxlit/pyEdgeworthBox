@@ -150,6 +150,102 @@ class TestRegressions(unittest.TestCase):
         EB = eb.EdgeBox(self.u, self.u, [5, 10], [15, 30])
         self.assertAlmostEqual(EB.pMRS2y_compl(10, 2), 20, 3)
 
+
+class TestLinear(unittest.TestCase):
+    """perfect substitutes (constant MRS), incl. utilities of a single good (issue #9)"""
+
+    def assertBundle(self, bundle, expected, places=3):
+        self.assertAlmostEqual(bundle[0], expected[0], places)
+        self.assertAlmostEqual(bundle[1], expected[1], places)
+
+    def testConstantMRS(self):
+        from math import log
+        import numpy as np
+        W = [3, 3]
+        self.assertAlmostEqual(eb.constant_MRS(lambda x,y: x + 2*y, W), 0.5)
+        self.assertAlmostEqual(eb.constant_MRS(lambda x,y: log(x + 2*y), W), 0.5) # MRS doesn't change with monotone transformations
+        self.assertAlmostEqual(eb.constant_MRS(lambda x,y: (3*x + y)**2, [.03, .03]), 3) # tiny box
+        self.assertEqual(eb.constant_MRS(lambda x,y: y, W), 0)
+        self.assertEqual(eb.constant_MRS(lambda x,y: sqrt(x), W), float('inf'))
+        for u in [lambda x,y: x*y, lambda x,y: x**0.99*y**0.01, lambda x,y: np.minimum(x, y), lambda x,y: x + log(y),
+                  lambda x,y: x + y + max(0, x - 0.95*W[0]), # kink close to the edge of the box
+                  lambda x,y: 1]: # constant
+            self.assertIsNone(eb.constant_MRS(u, W))
+
+    def testBothLinear(self):
+        # MRS1 = 0.5 < MRS2 = 2: the 1st participant sells x, p = w2y/w1x = 1 is between the MRS, corner (0, 3)
+        EB = eb.EdgeBox(u1=lambda x,y: x + 2*y, u2=lambda x,y: 2*x + y, IE1=[1,2], IE2=[2,1])
+        self.assertBundle(EB.EQ1, [0, 3])
+        self.assertAlmostEqual(EB.p, 1)
+        # Pareto set: the left and the top edge; core: u1 = x + 2y >= 5 and u2 = 2(3-x) + (3-y) >= 5 on them
+        self.assertTrue(all(x == 0 or y == 3 for x, y in EB.PARETO))
+        self.assertTrue(all((x == 0 and 2.5 <= y <= 3) or (y == 3 and 0 <= x <= 0.5) for x, y in EB.CORE))
+        # mirrored
+        EB = eb.EdgeBox(u1=lambda x,y: 2*x + y, u2=lambda x,y: x + 2*y, IE1=[1,2], IE2=[2,1])
+        self.assertBundle(EB.EQ1, [3, 0])
+        self.assertTrue(all(x == 3 or y == 0 for x, y in EB.PARETO))
+        # price clamped to an MRS: w1y/w2x = 4 > MRS1 = 2, so p = 2 and the 1st participant gets all x and keeps some y
+        EB = eb.EdgeBox(u1=lambda x,y: 2*x + y, u2=lambda x,y: x + 2*y, IE1=[1,4], IE2=[1,1])
+        self.assertAlmostEqual(EB.p, 2)
+        self.assertBundle(EB.EQ1, [2, 2])
+
+    def testSameMRS(self):
+        EB = eb.EdgeBox(u1=lambda x,y: x + y, u2=lambda x,y: 2*x + 2*y, IE1=[1,2], IE2=[2,1])
+        self.assertBundle(EB.EQ1, [1, 2]) # no trade
+        self.assertAlmostEqual(EB.p, 1)
+        self.assertTrue(all(abs(x + y - 3) < 1e-9 for x, y in EB.CORE)) # the common indifference line
+        from math import log
+        EB = eb.EdgeBox(u1=lambda x,y: log(x + y), u2=lambda x,y: x + y, IE1=[1,2], IE2=[2,1]) # a transformation
+        self.assertBundle(EB.EQ1, [1, 2])
+        self.assertEqual(EB.PARETO, [])
+
+    def testOneLinear(self):
+        u_lin, u_cd = lambda x,y: x + y, lambda x,y: x*y
+        # interior: p = MRS1 = 1, the 2nd participant demands (15, 15) with wealth 30, the 1st gets the rest
+        EB = eb.EdgeBox(u1=u_lin, u2=u_cd, IE1=[15,5], IE2=[5,25])
+        self.assertBundle(EB.EQ1, [5, 15])
+        self.assertAlmostEqual(EB.p, 1, 4)
+        self.assertTrue(all(abs(y - 10 - x) < 1e-6 for x, y in EB.CORE)) # on the curve where MRS2 = 1
+        # no trade
+        EB = eb.EdgeBox(u1=u_lin, u2=u_cd, IE1=[10,10], IE2=[10,10])
+        self.assertBundle(EB.EQ1, [10, 10])
+        # corner: at p = MRS1 = 0.5 the 2nd participant would demand more x than there is, so the 1st sells all her x:
+        # 2nd demands x = (19p + 19)/(2p) = 20, i.e. p = 19/21
+        EB = eb.EdgeBox(u1=lambda x,y: x + 2*y, u2=u_cd, IE1=[1,1], IE2=[19,19])
+        self.assertAlmostEqual(EB.p, 19/21, 4)
+        self.assertBundle(EB.EQ1, [0, 1 + 19/21])
+        # the 2nd participant is linear
+        EB = eb.EdgeBox(u1=u_cd, u2=u_lin, IE1=[5,25], IE2=[15,5])
+        self.assertBundle(EB.EQ1, [15, 15])
+
+    def testSingleGood(self):
+        """issue #9"""
+        EB = eb.EdgeBox(u1=lambda x,y: y, u2=lambda x,y: x, IE1=[1,1], IE2=[1,1])
+        self.assertBundle(EB.EQ1, [0, 2])
+        self.assertAlmostEqual(EB.p, 1)
+        self.assertEqual(EB.PARETO, [(0, 2)])
+        # the 1st participant sells all x: (p + 1)/(2p) = 2 for the 2nd participant's demand of x, p = 1/3
+        EB = eb.EdgeBox(u1=lambda x,y: y, u2=lambda x,y: x*y, IE1=[1,1], IE2=[1,1])
+        self.assertBundle(EB.EQ1, [0, 4/3])
+        self.assertAlmostEqual(EB.p, 1/3, 4)
+        self.assertTrue(all(x == 0 for x, y in EB.PARETO))
+        self.assertTrue(all(x == 0 and 1 <= y <= 1.5 for x, y in EB.CORE))
+        EB = eb.EdgeBox(u1=lambda x,y: y, u2=lambda x,y: y, IE1=[1,2], IE2=[3,4])
+        self.assertBundle(EB.EQ1, [1, 2])
+        self.assertEqual(EB.p, 0)
+
+    def testKinkedVsLinear(self):
+        import numpy as np
+        # the kinks of min(x,y) are efficient (the 1st participant doesn't need more of either good alone),
+        # those of max(x,y) aren't
+        EB = eb.EdgeBox(u1=lambda x,y: np.minimum(x,y), u2=lambda x,y: x + y, IE1=[1,2], IE2=[2,1])
+        self.assertBundle(EB.EQ1, [1.5, 1.5])
+        interior = [(x, y) for x, y in EB.PARETO if 0 < x < 3 and 0 < y < 3]
+        self.assertGreater(len(interior), 90)
+        self.assertTrue(all(abs(x - y) < 1e-6 for x, y in interior))
+        EB = eb.EdgeBox(u1=lambda x,y: np.maximum(x,y), u2=lambda x,y: x + y, IE1=[1,2], IE2=[2,1])
+        self.assertTrue(all(x in (0, 3) or y in (0, 3) for x, y in EB.PARETO))
+
 def main():
     unittest.main()
 
