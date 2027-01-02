@@ -260,8 +260,9 @@ class EdgeBox():
         self._Bx = lambda x: root(lambda y: _(self._B,x,y,_(self.MRS1,x,y)),self.Y[0],self.Y[-1])
         
     def calc_core(self):
-        CORE_X = filter(lambda x: x>=self.PU1[0] and x<=self.PU2[0], self.X)
-        CORE_Y = map(lambda x: self._pareto(x), CORE_X)
+        # materialize CORE_X: it's consumed twice below (as a lazy filter, map and zip would share it)
+        CORE_X = [x for x in self.X if self.PU1[0] <= x <= self.PU2[0]]
+        CORE_Y = [self._pareto(x) for x in CORE_X]
         self.CORE = list(zip(CORE_X,CORE_Y)) # set of some solutions in the core (could be one, could be many or none)
 
     def calc_eq(self):

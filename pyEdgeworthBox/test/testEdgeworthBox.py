@@ -87,6 +87,16 @@ class TestCF(unittest.TestCase):
         EB_rev=eb.EdgeBox(u2=lambda x,y: x**0.6*y**0.4,u1=lambda x,y: x**0.1*y**0.9,IE2=[4,10],IE1=[6,10])
         self.assertAlmostEqual(EB.UIE1, 5.770799623628854)
         self.assertAlmostEqual(EB_rev.UIE2, 5.770799623628854)
+
+    def testCore(self):
+        """Every grid point between PU1 and PU2 is in the core and lies on the Pareto curve"""
+        u = lambda x,y: x*y
+        EB = eb.EdgeBox(u1 = u, u2 = u, IE1=[10,20], IE2=[20,10])
+        expected_X = [x for x in EB.X if EB.PU1[0] <= x <= EB.PU2[0]]
+        self.assertGreater(len(expected_X), 1)
+        self.assertEqual([x for x, _ in EB.CORE], expected_X)
+        for x, y in EB.CORE:
+            self.assertAlmostEqual(y, x, 3) # symmetric utilities in a square box: Pareto set is the diagonal
         
         
 
