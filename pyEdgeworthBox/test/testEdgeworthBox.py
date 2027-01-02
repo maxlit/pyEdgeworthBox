@@ -97,6 +97,38 @@ class TestCF(unittest.TestCase):
         self.assertEqual([x for x, _ in EB.CORE], expected_X)
         for x, y in EB.CORE:
             self.assertAlmostEqual(y, x, 3) # symmetric utilities in a square box: Pareto set is the diagonal
+
+    def testKinkedIndifferenceCurve(self):
+        """Issue #6: the indifference curve of max(x,y) through (1,2) is an L with a vertical part: y=2 for x<=2, x=2 for y<=2"""
+        import numpy as np
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+        EB = eb.EdgeBox(u1=lambda x,y: max(x,y), u2=lambda x,y: x+y, IE1=[1,2], IE2=[2,1])
+        contour, _ = EB._plot_indifference_curve(EB._utility_grid(EB.u1), EB.UIE1, color="blue")
+        plt.close('all')
+        vertices = np.concatenate([path.vertices for path in contour.get_paths()])
+        vertical = vertices[np.isclose(vertices[:,0], 2, atol=0.02)]
+        self.assertGreater(vertical[:,1].max() - vertical[:,1].min(), 1.9) # vertical part, from y=0 up to y=2
+        horizontal = vertices[np.isclose(vertices[:,1], 2, atol=0.02)]
+        self.assertGreater(horizontal[:,0].max() - horizontal[:,0].min(), 1.9) # horizontal part, from x=0 up to x=2
+
+    def testPlot(self):
+        """plot() runs and saves a file, also for non-differentiable utilities (issue #6)"""
+        import os, tempfile
+        import numpy as np
+        import matplotlib
+        matplotlib.use('Agg')
+        cases = [
+            eb.EdgeBox(u1=lambda x,y: x**0.6*y**0.4, u2=lambda x,y: x**0.1*y**0.9, IE1=[10,20], IE2=[20,10]),
+            eb.EdgeBox(u1=lambda x,y: np.maximum(x,y), u2=lambda x,y: x+y, IE1=[1,2], IE2=[2,1]),
+            eb.EdgeBox(u1=lambda x,y: np.minimum(x,y), u2=lambda x,y: x+y, IE1=[1,2], IE2=[2,1]),
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for i, EB in enumerate(cases):
+                fname = os.path.join(tmpdir, f'eb_{i}.png')
+                EB.plot(fname=fname)
+                self.assertGreater(os.path.getsize(fname), 0)
         
         
 

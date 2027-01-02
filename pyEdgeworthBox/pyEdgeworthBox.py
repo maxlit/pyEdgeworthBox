@@ -1,5 +1,6 @@
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 from math import copysign
 from scipy.optimize import brenth
 from scipy.optimize import fmin_l_bfgs_b,fmin_cg,fminbound
@@ -289,8 +290,33 @@ class EdgeBox():
             price=self.p
             
         self.Bp=lambda x: price*self.IE1[0]+self.IE1[1]-price*x # budget line (functional form)
-        self.set_points_for_plot('BUDGET', self.Bp)        
-    
+        self.set_points_for_plot('BUDGET', self.Bp)
+
+    def _utility_grid(self, u, n=200):
+        """
+        values of u on a regular grid over the whole box (NaN where u can't be evaluated);
+        used to draw indifference curves as contours, which, unlike curves y(x), can have vertical parts and kinks
+        """
+        xs = np.linspace(0, self.IE[0], n)
+        ys = np.linspace(0, self.IE[1], n)
+        def safe_u(x, y):
+            try:
+                return float(u(x, y))
+            except (ArithmeticError, ValueError, TypeError): # e.g. log(0), or a complex result
+                return np.nan
+        return xs, ys, np.array([[safe_u(x, y) for x in xs] for y in ys])
+
+    def _plot_indifference_curve(self, grid, level, **style):
+        """
+        draw the level set {u = level} of a utility on a grid from _utility_grid
+        returns the contour set, and a line to represent it in the legend
+        """
+        xs, ys, Z = grid
+        contour = None
+        if np.nanmin(Z) <= level <= np.nanmax(Z): # otherwise there's nothing to draw
+            contour = plt.contour(xs, ys, Z, levels=[level], colors=style['color'], linestyles=style.get('ls', 'solid'))
+        return contour, Line2D([], [], **style)
+
     def plot(self, graphs = ['utility', 'pareto', 'budget', 'core', 'eq'], fname=None, equal_axis=False):
         standard_graphs = ['utility', 'pareto', 'budget', 'core', 'eq']
         plot_endow,=plt.plot(self.IE1[0],self.IE1[1],color="grey",marker="o")
@@ -307,9 +333,13 @@ class EdgeBox():
         margin_scale = 1.15
         plt.axis([0, supply_1*margin_scale, 0, supply_2*margin_scale])
         _plots = {}
+        if 'utility' in graphs or 'eq' in graphs:
+            # both in the 1st participant's coordinates
+            grid_u1 = self._utility_grid(self.u1)
+            grid_u2 = self._utility_grid(self.u2_compl)
         if 'utility' in graphs:
-            plot_U1,=plt.plot(*unpack(self.U1),color="blue")
-            plot_U2,=plt.plot(*unpack(self.U2),color="brown")
+            _, plot_U1 = self._plot_indifference_curve(grid_u1, self.UIE1, color="blue")
+            _, plot_U2 = self._plot_indifference_curve(grid_u2, self.UIE2, color="brown")
             _plots['utility'] = [plot_U1, plot_U2]
         if 'pareto' in graphs:
             plot_pareto,=plt.plot(*unpack(self.PARETO),linewidth=2,color="red")
@@ -318,8 +348,8 @@ class EdgeBox():
             plot_core,=plt.plot(*unpack(self.CORE),color="orange",linewidth=5)
             _plots['core'] = [plot_core]
         if 'eq' in graphs:
-            plot_U1_EQ,=plt.plot(*unpack(self.U1_EQ),ls='--',color="blue")
-            plot_U2_EQ,=plt.plot(*unpack(self.U2_EQ),ls='--',color="brown")
+            _, plot_U1_EQ = self._plot_indifference_curve(grid_u1, self.UEQ1, ls='--', color="blue")
+            _, plot_U2_EQ = self._plot_indifference_curve(grid_u2, self.UEQ2, ls='--', color="brown")
             plot_walras,=plt.plot(self.EQ1[0],self.EQ1[1],color="black",marker="o")
             # [p=(%s;1)] % ,self.p
             # Adding the price vector
