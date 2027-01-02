@@ -16,7 +16,7 @@ cache:
     - .venv/
 
 .python-base:
-  image: python:3.11.7
+  image: python:3.12.16
   before_script:
     - python -V  # Print out python version for debugging
     - pip install --progress-bar off uv  # Install uv

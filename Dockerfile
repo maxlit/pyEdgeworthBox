@@ -1,5 +1,5 @@
 # Use a specific base image version from quay.io
-FROM quay.io/jupyter/minimal-notebook:x86_64-python-3.11.7
+FROM quay.io/jupyter/minimal-notebook:x86_64-python-3.12.11
 
 # Set the working directory in the container to /app
 WORKDIR /app
