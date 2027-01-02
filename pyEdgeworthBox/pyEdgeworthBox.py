@@ -137,7 +137,41 @@ Marginal rate of substitution of a utility function u(.)
 def MRS(u):
     u_x=lambda x,y: prime(lambda z: u(z,y))(x)
     u_y=lambda x,y: prime(lambda z: u(x,z))(y)
-    return lambda x,y: u_x(x,y)/u_y(x,y)
+    def mrs(x,y):
+        du_y = u_y(x,y)
+        du_x = u_x(x,y)
+        if du_y == 0:
+            if du_x == 0:
+                return float("nan")
+            return float("inf") if du_x > 0 else float("-inf")
+        return du_x/du_y
+    return mrs
+
+def _inv_mrs(mrs, x, y):
+    val = mrs(x, y)
+    if val == 0:
+        return float("inf")
+    if np.isinf(val):
+        return 0.0
+    return 1.0 / val
+
+def _safe_root(f, a, b, default):
+    if a >= b:
+        return default
+    try:
+        fa = f(a)
+        fb = f(b)
+    except (ValueError, ZeroDivisionError):
+        return default
+    if np.isnan(fa) or np.isnan(fb):
+        return default
+    if fa == 0:
+        return a
+    if fb == 0:
+        return b
+    if fa * fb < 0:
+        return brenth(f, a, b)
+    return default
 
 """
 Edgeworth Box parameter determine that to show on the plot
@@ -193,34 +227,229 @@ class EdgeBox():
         self.calc_eq()
         self.calc_budget()
     
+    def _active_goods(self, u):
+        """Return 'both', 'x', 'y', or None based on which goods u depends on inside the box."""
+        idx_x = sorted(set([0, len(self.X)//4, len(self.X)//2, (3*len(self.X))//4, len(self.X)-1]))
+        idx_y = sorted(set([0, len(self.Y)//4, len(self.Y)//2, (3*len(self.Y))//4, len(self.Y)-1]))
+        xs = [self.X[i] for i in idx_x]
+        ys = [self.Y[j] for j in idx_y]
+        depends_x = any(u(x, y) != u(xs[0], y) for y in ys for x in xs[1:])
+        depends_y = any(u(x, y) != u(x, ys[0]) for x in xs for y in ys[1:])
+        if depends_x and depends_y:
+            return 'both'
+        if depends_x:
+            return 'x'
+        if depends_y:
+            return 'y'
+        return None
+
+    def _single_good_ic(self, goods, point):
+        """Build indifference curve points (in player 1 coordinates) for a single-good utility."""
+        x0, y0 = point
+        if goods == 'y':
+            return [(x, y0) for x in self.X]
+        if goods == 'x':
+            return [(x0, y) for y in self.Y]
+        return []
+
+    def _set_ic_bounds(self, prefix, points):
+        pts_sort = sorted(points, key=lambda p: p[1])
+        if len(pts_sort) > 0:
+            setattr(self, f'{prefix}_min', pts_sort[0])
+            setattr(self, f'{prefix}_max', pts_sort[-1])
+        else:
+            setattr(self, f'{prefix}_min', None)
+            setattr(self, f'{prefix}_max', None)
+
+    def _calc_single_good(self):
+        """Handle Pareto set, core, and Walrasian equilibrium when at least one utility depends on a single good."""
+        g1, g2 = self._goods1, self._goods2
+        W_x, W_y = self.IE
+        w1x, w1y = self.IE1
+        w2x, w2y = self.IE2
+        eps = self.dt * 1e-2
+
+        # Scenario A: each player cares about a different single good -> unique corner optimum
+        if (g1, g2) == ('y', 'x'):
+            eq1 = [0.0, W_y]
+            if w1x == 0 and w2y == 0:
+                p = 1.0
+            elif w1x == 0:
+                p = float('inf')
+            elif w2y == 0:
+                p = 0.0
+            else:
+                p = w2y / w1x
+            self.PARETO = [tuple(eq1)]
+            self.PU1 = list(eq1)
+            self.PU2 = list(eq1)
+            self.CORE = [tuple(eq1)]
+            self.EQ1 = eq1
+            self.p = p
+        elif (g1, g2) == ('x', 'y'):
+            eq1 = [W_x, 0.0]
+            if w2x == 0 and w1y == 0:
+                p = 1.0
+            elif w2x == 0:
+                p = float('inf')
+            elif w1y == 0:
+                p = 0.0
+            else:
+                p = w1y / w2x
+            self.PARETO = [tuple(eq1)]
+            self.PU1 = list(eq1)
+            self.PU2 = list(eq1)
+            self.CORE = [tuple(eq1)]
+            self.EQ1 = eq1
+            self.p = p
+        # Scenario C: both players care about the same single good (or constant utility)
+        elif g1 == 'y' and g2 == 'y':
+            line = [(x, w1y) for x in self.X]
+            self.PARETO = list(line)
+            self.PU1 = [self.X[0], w1y]
+            self.PU2 = [self.X[-1], w1y]
+            self.CORE = list(line)
+            self.EQ1 = [float(w1x), float(w1y)]
+            self.p = 0.0
+        elif g1 == 'x' and g2 == 'x':
+            line = [(w1x, y) for y in self.Y]
+            self.PARETO = list(line)
+            self.PU1 = [w1x, self.Y[0]]
+            self.PU2 = [w1x, self.Y[-1]]
+            self.CORE = list(line)
+            self.EQ1 = [float(w1x), float(w1y)]
+            self.p = float('inf')
+        # Scenario B: one player cares about a single good, the other cares about both goods
+        elif (g1, g2) == ('y', 'both'):
+            # Pareto set is the left edge x1 = 0
+            self.PARETO = [(0.0, y) for y in self.Y]
+            y1_min = float(w1y)
+            if self.u2(W_x, eps) >= self.UIE2:
+                y1_max = W_y
+            elif self.u2(W_x, W_y - eps) <= self.UIE2:
+                y1_max = y1_min
+            else:
+                y1_max = _safe_root(lambda y: self.u2(W_x, W_y - y) - self.UIE2, eps, W_y - eps, y1_min)
+            self.PU1 = [0.0, y1_min]
+            self.PU2 = [0.0, y1_max]
+            self.CORE = [(0.0, y) for y in self.Y if y1_min <= y <= y1_max] or [(0.0, y1_min)]
+            if w2y == 0:
+                eq_y = W_y
+                p = 0.0
+            elif w1x == 0:
+                eq_y = float(w1y)
+                p = self.MRS2(W_x, w2y)
+            else:
+                eq_y = _safe_root(lambda y: self.MRS2(W_x, W_y - y) - (y - w1y) / w1x, w1y + eps, W_y - eps, W_y)
+                p = (eq_y - w1y) / w1x
+            self.EQ1 = [0.0, eq_y]
+            self.p = p
+        elif (g1, g2) == ('x', 'both'):
+            # Pareto set is the bottom edge y1 = 0
+            self.PARETO = [(x, 0.0) for x in self.X]
+            x1_min = float(w1x)
+            if self.u2(eps, W_y) >= self.UIE2:
+                x1_max = W_x
+            elif self.u2(W_x - eps, W_y) <= self.UIE2:
+                x1_max = x1_min
+            else:
+                x1_max = _safe_root(lambda x: self.u2(W_x - x, W_y) - self.UIE2, eps, W_x - eps, x1_min)
+            self.PU1 = [x1_min, 0.0]
+            self.PU2 = [x1_max, 0.0]
+            self.CORE = [(x, 0.0) for x in self.X if x1_min <= x <= x1_max] or [(x1_min, 0.0)]
+            if w2x == 0:
+                eq_x = W_x
+                p = float('inf')
+            elif w1y == 0:
+                eq_x = float(w1x)
+                p = self.MRS2(w2x, W_y)
+            else:
+                eq_x = _safe_root(lambda x: _inv_mrs(self.MRS2, W_x - x, W_y) - (x - w1x) / w1y, w1x + eps, W_x - eps, W_x)
+                p = w1y / (eq_x - w1x)
+            self.EQ1 = [eq_x, 0.0]
+            self.p = p
+        elif (g1, g2) == ('both', 'y'):
+            # Pareto set is the right edge x1 = W_x
+            self.PARETO = [(W_x, y) for y in self.Y]
+            y1_max = float(w1y)
+            if self.u1(W_x, eps) >= self.UIE1:
+                y1_min = 0.0
+            elif self.u1(W_x, W_y - eps) <= self.UIE1:
+                y1_min = y1_max
+            else:
+                y1_min = _safe_root(lambda y: self.u1(W_x, y) - self.UIE1, eps, W_y - eps, y1_max)
+            self.PU1 = [W_x, y1_min]
+            self.PU2 = [W_x, y1_max]
+            self.CORE = [(W_x, y) for y in self.Y if y1_min <= y <= y1_max] or [(W_x, y1_max)]
+            if w1y == 0:
+                eq_y = 0.0
+                p = 0.0
+            elif w2x == 0:
+                eq_y = float(w1y)
+                p = self.MRS1(W_x, w1y)
+            else:
+                eq_y = _safe_root(lambda y: self.MRS1(W_x, y) - (w1y - y) / w2x, eps, w1y - eps, 0.0)
+                p = (w1y - eq_y) / w2x
+            self.EQ1 = [W_x, eq_y]
+            self.p = p
+        elif (g1, g2) == ('both', 'x'):
+            # Pareto set is the top edge y1 = W_y
+            self.PARETO = [(x, W_y) for x in self.X]
+            x1_max = float(w1x)
+            if self.u1(eps, W_y) >= self.UIE1:
+                x1_min = 0.0
+            elif self.u1(W_x - eps, W_y) <= self.UIE1:
+                x1_min = x1_max
+            else:
+                x1_min = _safe_root(lambda x: self.u1(x, W_y) - self.UIE1, eps, W_x - eps, x1_max)
+            self.PU1 = [x1_min, W_y]
+            self.PU2 = [x1_max, W_y]
+            self.CORE = [(x, W_y) for x in self.X if x1_min <= x <= x1_max] or [(x1_max, W_y)]
+            if w1x == 0:
+                eq_x = 0.0
+                p = float('inf')
+            elif w2y == 0:
+                eq_x = float(w1x)
+                p = self.MRS1(w1x, W_y)
+            else:
+                eq_x = _safe_root(lambda x: _inv_mrs(self.MRS1, x, W_y) - (w1x - x) / w2y, eps, w1x - eps, 0.0)
+                p = w2y / (w1x - eq_x)
+            self.EQ1 = [eq_x, W_y]
+            self.p = p
+        else:
+            # Degenerate constant utility fallback
+            self.PARETO = [(float(w1x), float(w1y))]
+            self.PU1 = [float(w1x), float(w1y)]
+            self.PU2 = [float(w1x), float(w1y)]
+            self.CORE = [(float(w1x), float(w1y))]
+            self.EQ1 = [float(w1x), float(w1y)]
+            self.p = 1.0
+
+        self.EQ2 = [W_x - self.EQ1[0], W_y - self.EQ1[1]]
+
     def calc_init(self):
         self.u1(*self.IE1)
         self.UIE1=self.u1(*self.IE1) # utility of the 1-st player at her initial endowment
         self.UIE2=self.u2(*self.IE2) # utility of the 2-nd player at her initial endowment
+        self._goods1 = self._active_goods(self.u1)
+        self._goods2 = self._active_goods(self.u2)
+        self._is_single_good = not (self._goods1 == 'both' and self._goods2 == 'both')
         self.u_ie_1=lambda x: root(lambda y: self.u1(x,y)-self.UIE1,self.Y[0],self.Y[-1]) # utility function at initial endowment of the 1-st participant
         self.u_ie_2=lambda x: root(lambda y: self.u2(x,y)-self.UIE2,self.Y[0],self.Y[-1])  # utility function at initial endowment of the 2-nd participant
         self.u_ie_2_compl=lambda x: -self.u_ie_2(self.IE[0]-x)+self.IE[1]                   # utility function at initial endowment of the 2-nd participant in terms of the 1-st
 
-        #self.set_points_for_plot('U1', lambda x: correct(x, f_None(self.u_ie_1,x), self.u1, self.UIE1))
-        #self.set_points_for_plot('U2', lambda x: correct(x, f_None(self.u_ie_2_compl,x), self.u2_compl, self.UIE2))
-        U1 = map(lambda x: correct(x, f_None(self.u_ie_1,x), self.u1, self.UIE1), self.X)
-        U2 = map(lambda x: correct(x, f_None(self.u_ie_2_compl,x), self.u2_compl, self.UIE2), self.X)
-        self.U1 = list(filter(lambda x: x[0] is not None and x[1] is not None,zip(self.X,U1)))
-        self.U2 = list(filter(lambda x: x[0] is not None and x[1] is not None,zip(self.X,U2)))
-        U1_sort = sorted(self.U1,key=lambda x: x[1])
-        U2_sort = sorted(self.U2,key=lambda x: x[1])
-        if len(U1_sort)>0:
-            self.U1_min=U1_sort[0]
-            self.U1_max=U1_sort[-1]
+        if self._goods1 == 'both':
+            U1 = map(lambda x: correct(x, f_None(self.u_ie_1,x), self.u1, self.UIE1), self.X)
+            self.U1 = list(filter(lambda x: x[0] is not None and x[1] is not None,zip(self.X,U1)))
         else:
-            self.U1_min=None
-            self.U1_max=None
-        if len(U2_sort)>0:
-            self.U2_min=U2_sort[0]
-            self.U2_max=U2_sort[-1]
+            self.U1 = self._single_good_ic(self._goods1, self.IE1)
+        if self._goods2 == 'both':
+            U2 = map(lambda x: correct(x, f_None(self.u_ie_2_compl,x), self.u2_compl, self.UIE2), self.X)
+            self.U2 = list(filter(lambda x: x[0] is not None and x[1] is not None,zip(self.X,U2)))
         else:
-            self.U2_min=None
-            self.U2_max=None
+            self.U2 = self._single_good_ic(self._goods2, self.IE1)
+        self._set_ic_bounds('U1', self.U1)
+        self._set_ic_bounds('U2', self.U2)
         # budget constraint with the price of y set to 1 
         # i.e. p*x + y = p*w1 + w2, then solved for y
         # i.e. y = p*(w1 - x) + w2
@@ -244,6 +473,9 @@ class EdgeBox():
         # ratio of marginal rates of substitution:
         self.mrs_ratio = lambda x,y: self.MRS1(x,y)/self.MRS2(self.IE[0]-x,self.IE[1]-y)
         self._pareto = lambda x: root(lambda y: self.mrs_ratio(x,y) - 1, self.Y[0], self.Y[-1]) # Pareto solutions in functional form
+        if self._is_single_good:
+            self._calc_single_good()
+            return
         #self._pareto=lambda x: root(lambda y: _(self.MRS1, x, y)/_(self.MRS2, self.IE[0] - x, self.IE[1] - y) - 1, self.Y[0], self.Y[-1]) # Pareto solutions in functional form
         self.set_points_for_plot('PARETO', lambda x: f_None(self._pareto,x))
         # ---
@@ -260,20 +492,26 @@ class EdgeBox():
         self._Bx = lambda x: root(lambda y: _(self._B,x,y,_(self.MRS1,x,y)),self.Y[0],self.Y[-1])
         
     def calc_core(self):
+        if self._is_single_good:
+            return
         # materialize CORE_X: it's consumed twice below (as a lazy filter, map and zip would share it)
         CORE_X = [x for x in self.X if self.PU1[0] <= x <= self.PU2[0]]
         CORE_Y = [self._pareto(x) for x in CORE_X]
         self.CORE = list(zip(CORE_X,CORE_Y)) # set of some solutions in the core (could be one, could be many or none)
 
     def calc_eq(self):
-        EQ_X1=root(lambda x: _(self._pareto, x) - _(self._Bx, x), self.PU1[0], self.PU2[0])
-        EQ_Y1=self._pareto(EQ_X1)
-        EQ_X2=self.IE[0]-EQ_X1
-        EQ_Y2=self.IE[1]-EQ_Y1
-        self.EQ1=[EQ_X1,EQ_Y1] # equilibrium solution for the 1st participant
-        self.EQ2=[EQ_X2,EQ_Y2] # equilibrium solution for the 2nd participant
-        self.p=self.MRS1(*self.EQ1) # price vector
-        self.p_weighted=[self.p/(self.p+1),1/(self.p+1)]
+        if not self._is_single_good:
+            EQ_X1=root(lambda x: _(self._pareto, x) - _(self._Bx, x), self.PU1[0], self.PU2[0])
+            EQ_Y1=self._pareto(EQ_X1)
+            EQ_X2=self.IE[0]-EQ_X1
+            EQ_Y2=self.IE[1]-EQ_Y1
+            self.EQ1=[EQ_X1,EQ_Y1] # equilibrium solution for the 1st participant
+            self.EQ2=[EQ_X2,EQ_Y2] # equilibrium solution for the 2nd participant
+            self.p=self.MRS1(*self.EQ1) # price vector
+        if np.isinf(self.p):
+            self.p_weighted=[1.0, 0.0] if self.p > 0 else [-1.0, 0.0]
+        else:
+            self.p_weighted=[self.p/(self.p+1),1/(self.p+1)]
         self.UEQ1=self.u1(*self.EQ1) # value of utility function of the 1st participant at her equilibrium point (functional form)
         self.UEQ2=self.u2(*self.EQ2) # value of utility function of the 2nd participant at her equilibrium point (functional form)
 
@@ -281,13 +519,22 @@ class EdgeBox():
         self.u_eq_2=lambda x: root(lambda y: self.u2(x,y)-self.UEQ2,self.Y[0],self.Y[-1])
         self.u_eq_2_compl=lambda x: -self.u_eq_2(self.IE[0]-x)+self.IE[1]
         
-        self.set_points_for_plot('U1_EQ', lambda x: correct(x, f_None(self.u_eq_1,x), self.u1, self.UEQ1))
-        self.set_points_for_plot('U2_EQ', lambda x: correct(x, f_None(self.u_eq_2_compl,x), self.u2_compl, self.UEQ2))
+        if self._goods1 == 'both':
+            self.set_points_for_plot('U1_EQ', lambda x: correct(x, f_None(self.u_eq_1,x), self.u1, self.UEQ1))
+        else:
+            self.U1_EQ = self._single_good_ic(self._goods1, self.EQ1)
+        if self._goods2 == 'both':
+            self.set_points_for_plot('U2_EQ', lambda x: correct(x, f_None(self.u_eq_2_compl,x), self.u2_compl, self.UEQ2))
+        else:
+            self.U2_EQ = self._single_good_ic(self._goods2, self.EQ1)
         
     def calc_budget(self,price=None):
         if price is None:
             price=self.p
-            
+        if np.isinf(price):
+            self.Bp = lambda x: float('inf')
+            self.BUDGET = [(self.IE1[0], y) for y in self.Y]
+            return
         self.Bp=lambda x: price*self.IE1[0]+self.IE1[1]-price*x # budget line (functional form)
         self.set_points_for_plot('BUDGET', self.Bp)        
     
@@ -312,20 +559,29 @@ class EdgeBox():
             plot_U2,=plt.plot(*unpack(self.U2),color="brown")
             _plots['utility'] = [plot_U1, plot_U2]
         if 'pareto' in graphs:
-            plot_pareto,=plt.plot(*unpack(self.PARETO),linewidth=2,color="red")
+            pareto_marker = 'o' if len(self.PARETO) == 1 else None
+            plot_pareto,=plt.plot(*unpack(self.PARETO),linewidth=2,color="red",marker=pareto_marker)
             _plots['pareto'] = [plot_pareto]
         if 'core' in graphs:
-            plot_core,=plt.plot(*unpack(self.CORE),color="orange",linewidth=5)
+            core_marker = 'o' if len(self.CORE) == 1 else None
+            plot_core,=plt.plot(*unpack(self.CORE),color="orange",linewidth=5,marker=core_marker)
             _plots['core'] = [plot_core]
         if 'eq' in graphs:
             plot_U1_EQ,=plt.plot(*unpack(self.U1_EQ),ls='--',color="blue")
             plot_U2_EQ,=plt.plot(*unpack(self.U2_EQ),ls='--',color="brown")
             plot_walras,=plt.plot(self.EQ1[0],self.EQ1[1],color="black",marker="o")
             # [p=(%s;1)] % ,self.p
-            # Adding the price vector
-            plt.quiver(self.EQ1[0], self.EQ1[1], self.p, 1, angles='xy', scale_units='xy', scale=1, color='green')
-            # annotation for the vector
-            plt.text(self.EQ1[0] + self.p * 1.15, self.EQ1[1] + 1.15, 'p', horizontalalignment='right', verticalalignment='top', fontweight='bold')
+            # Adding the price vector (normalize horizontal vector when p is infinite)
+            if np.isfinite(self.p):
+                px, py = self.p, 1.0
+            elif np.isinf(self.p):
+                px, py = (1.0 if self.p > 0 else -1.0), 0.0
+            else:
+                px, py = None, None
+            if px is not None and py is not None:
+                plt.quiver(self.EQ1[0], self.EQ1[1], px, py, angles='xy', scale_units='xy', scale=1, color='green')
+                # annotation for the vector
+                plt.text(self.EQ1[0] + px * 1.15, self.EQ1[1] + py * 1.15, 'p', horizontalalignment='right', verticalalignment='top', fontweight='bold')
             _plots['eq'] = [plot_U1_EQ, plot_U2_EQ, plot_walras]
         if 'budget' in graphs:
             plot_budget,=plt.plot(*unpack(self.BUDGET),color="green")
